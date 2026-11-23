@@ -29,6 +29,14 @@ All notable changes to this project will be documented in this file. The format 
 - **permissions/teamChannels/revokePermission.ps1**: the channel members are read with paging (`@odata.nextLink`), so the account is also found in large channels.
 - **permissions/teamChannels**: grant and revoke report success in DryRun (preview).
 - **permissions/groups/grantPermission.ps1** and **permissions/educationalGroups/*/grantPermission.ps1**: an error is reported with its HTTP details, like elsewhere, instead of the raw JSON. An error without a JSON body is reported as well (before, `ConvertFrom-Json` failed on it).
+- **guestInvite/create.ps1**: the audit log "Set Manager on create is enabled, but no manager externalId is found on the person object" was added when `setManagerOnCreate` was *disabled* (the `else` belonged to the wrong `if`). It is now added only when the option is enabled and the person has no manager. Found with a live test.
+- **resources/educationalGroups/withoutActivationButton/resources.ps1**: the counter of created teams was never raised, so the maximum of 200 teams per run (`$maximumAmountToCreatePerRun`) was not applied and the audit log always said "Created [0]". Found with a live test.
+- **temporaryAccessPass**: the configuration key `TemporaryAccesPassLifetime` (typo) is renamed to `TemporaryAccessPassLifetime`, with default `4320` minutes (3 days) and a description; the label typo is fixed as well. **Action required when updating**: enter the lifetime again in the configuration, otherwise the enable action fails with "TemporaryAccessPassLifetime [] is not a valid positive number".
+
+### Changed
+- **temporaryAccessPass/README.md**: a Troubleshooting section for the error `Converged UserCredentialPolicy does not allow creating or updating ...` (the Temporary Access Pass method is disabled in the tenant policy), and the lifetime and one-time use settings of the policy, with links to the Microsoft documentation.
+- **guestInvite/README.md** (new): how the guest create works, the required API permissions and the external collaboration settings of the tenant, with troubleshooting. Linked from the main README.
+- **permissions/educationalGroups/README.md**: rewritten. Explains the name convention `<prefix>_<code>_<school year>`, the school year calculation, static and dynamic permissions, the imports, the resources with and without activation button, when to use which scripts, and that only the resource scripts need an education tenant.
 
 ## [2.8.0] - 2026-11-09
 
