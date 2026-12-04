@@ -49,7 +49,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -101,20 +101,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -221,9 +220,9 @@ try {
         }
         # Get Entra account on correlation field
         $actionMessage = "querying MS-Entra account on correlation field where [$correlationField] = [$($correlationValue)]"
-        $selectPropertiesToGetUser = ($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ','
+        $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
         $splatGetEntraUser = @{
-            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$correlationField eq '$($correlationValue)'&`$select=$selectPropertiesToGetUser"
+            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$correlationField eq '$([uri]::EscapeDataString((("$correlationValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
             Method  = 'GET'
             Headers = @{'Authorization' = "Bearer $($entraToken)" }
         }
@@ -234,9 +233,9 @@ try {
         elseif ($correlatedAccountEntra.Count -eq 0) {
             # Get Entra account on Fallback field to handle ExchangeOnlineIntegration where the correlation field is not yet populated
             $actionMessage = "querying MS-Entra account on fallback field where [$entraMailboxFallbackLookupProperty] = [$($entraMailboxFallbackLookupPropertyValue)]"
-            $selectPropertiesToGetUser = ($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ','
+            $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
             $splatGetEntraUser = @{
-                Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$($entraMailboxFallbackLookupPropertyValue)'&`$select=$selectPropertiesToGetUser"
+                Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$([uri]::EscapeDataString((("$entraMailboxFallbackLookupPropertyValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
                 Method  = 'GET'
                 Headers = @{'Authorization' = "Bearer $($entraToken)" }
             }
@@ -258,20 +257,20 @@ try {
         if ($fieldToCheck.Value.systemFieldName -eq 'proxyAddresses') {
             foreach ($fieldToCheckAccountValue in $fieldToCheck.Value.accountValue) {
                 if ($null -eq $filter) {
-                    $filter = "$($fieldToCheck.Value.systemFieldName)/any(c:c eq '$($fieldToCheckAccountValue)')" 
+                    $filter = "$($fieldToCheck.Value.systemFieldName)/any(c:c eq '$(("$fieldToCheckAccountValue") -replace "'", "''")')" 
                 }
                 else {
-                    $filter = $filter + " OR $($fieldToCheck.Value.systemFieldName)/any(c:c eq '$($fieldToCheckAccountValue)')"
+                    $filter = $filter + " OR $($fieldToCheck.Value.systemFieldName)/any(c:c eq '$(("$fieldToCheckAccountValue") -replace "'", "''")')"
                 }
             }
         }
         else {
-            $filter = "$($fieldToCheck.Value.systemFieldName) eq '$($fieldToCheck.Value.accountValue)'" 
+            $filter = "$($fieldToCheck.Value.systemFieldName) eq '$(("$($fieldToCheck.Value.accountValue)") -replace "'", "''")'" 
         }
 
         if (@($fieldToCheck.Value.crossCheckOn).Count -ge 1) {
             foreach ($fieldToCrossCheckOn in $fieldToCheck.Value.crossCheckOn) {
-                $filter = $filter + " OR $($fieldToCrossCheckOn) eq '$($fieldToCheck.Value.accountValue)'"
+                $filter = $filter + " OR $($fieldToCrossCheckOn) eq '$(("$($fieldToCheck.Value.accountValue)") -replace "'", "''")'"
             }
         }
 
@@ -279,7 +278,7 @@ try {
         try {
             $correlatedAccount = $null
             $splatGetEntraUser = @{
-                Uri    = "https://graph.microsoft.com/v1.0/users?`$filter=$($filter)&`$select=id,$($fieldToCheck.Value.systemFieldName)&`$count=true"
+                Uri    = "https://graph.microsoft.com/v1.0/users?`$filter=$([uri]::EscapeDataString($filter))&`$select=id,$($fieldToCheck.Value.systemFieldName)&`$count=true"
                 Method = 'GET'
             }
             Write-Information "splatGetEntraUser: $($splatGetEntraUser | ConvertTo-Json)"

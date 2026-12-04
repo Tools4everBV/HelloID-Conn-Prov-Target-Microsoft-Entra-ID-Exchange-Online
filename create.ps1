@@ -51,7 +51,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -103,20 +103,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -232,7 +231,7 @@ try {
     $actionMessage = "querying MS-Entra account where [$($correlationField)] [$($correlationValue)]"
     $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
     $splatGetEntraUser = @{
-        Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$($correlationField) eq '$($correlationValue)'&`$select=$selectPropertiesToGetUser"
+        Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$($correlationField) eq '$([uri]::EscapeDataString((("$correlationValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
         Method  = 'GET'
         Headers = @{'Authorization' = "Bearer $($entraToken)" }
     }
@@ -241,12 +240,13 @@ try {
         throw "Multiple Extra accounts found based on [$($correlationField) eq $($correlationValue)]"
     }
 
-    if ($correlatedAccountEntra.Count -eq 0) {
+    # The fallback is only needed with Exchange Online integration (the mailbox is created before the correlation value is set)
+    if ($correlatedAccountEntra.Count -eq 0 -and $actionContext.Configuration.ExchangeOnlineIntegration) {
         # Fallback
         $actionMessage = "querying MS-Entra account where [$entraMailboxFallbackLookupProperty] = [$($correlationValue)]"
-        $selectPropertiesToGetUser = ($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ','
+        $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
         $splatGetEntraUser = @{
-            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$($correlationValue)'&`$select=$selectPropertiesToGetUser"
+            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$([uri]::EscapeDataString((("$correlationValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
             Method  = 'GET'
             Headers = @{'Authorization' = "Bearer $($entraToken)" }
         }
@@ -273,7 +273,7 @@ try {
             }
             $correlatedAccountExo = Get-EXOMailbox @getExoAccountSplatParams -Verbose:$false -ErrorAction Stop
         }
-        if ($correlatedAccountEntra.Count -eq 1 -and $correlatedAccountExo.Count -lt 1) {
+        if ($correlatedAccountEntra.Count -eq 1 -and @($correlatedAccountExo | Where-Object { $null -ne $_ }).Count -lt 1) {
             throw "An existing MS-Entra account was found, but no mailbox is associated with it. To add a mailbox for this account, you need to assign a license."
         }
     }
@@ -309,13 +309,13 @@ try {
     $actionMessage = 'calculating actions'
     if ($actionContext.Configuration.ExchangeOnlineIntegration) {
         # If Entra and Exo account found = [CorrelateAccount]
-        if ($correlatedAccountExo.Count -eq 1) {
+        if (@($correlatedAccountExo | Where-Object { $null -ne $_ }).Count -eq 1) {
             $actionList.Add('CorrelateAccount')
             $correlatedAccountEntra = $correlatedAccountEntra | Select-Object -First 1
             $outputContext.AccountReference = $correlatedAccountExo.ExternalDirectoryObjectId
 
         }
-        elseif ($correlatedAccountExo.Count -lt 1 -or $correlatedAccountEntraFallBack.Count -eq 1) {
+        elseif (@($correlatedAccountExo | Where-Object { $null -ne $_ }).Count -lt 1 -or $correlatedAccountEntraFallBack.Count -eq 1) {
             # If Entra and Exo account not found = [CreateAccountExo],[UpdateAccountEntraCorrelationValueAfterCreateMailbox],[UpdateAccountEntra],[UpdateAccountExo]
             # If UpdateAccountEntraCorrelationValueAfterCreateMailbox Fails the retry will skip creating the mailbox, and continue with create process
             if (-not ($correlatedAccountEntraFallBack.Count -eq 1)) {
@@ -375,7 +375,7 @@ try {
                 $splatCreateParams = @{
                     Uri         = 'https://graph.microsoft.com/v1.0/users?$select=*'
                     Method      = 'POST'
-                    Body        = ($actionContext.Data | Select-Object * -ExcludeProperty exchangeOnline | ConvertTo-Json -Depth 10)
+                    Body        = ($actionContext.Data | Select-Object * -ExcludeProperty exchangeOnline, managerId | ConvertTo-Json -Depth 10)
                     Headers     = @{'Authorization' = "Bearer $($entraToken)" }
                     ContentType = 'application/json;charset=utf-8'
                 }
@@ -455,10 +455,11 @@ try {
                 }
                 foreach ($exoAccountProperty in $actionContext.Data.exchangeOnline.PsObject.Properties) {
                     if ($exoAccountProperty.Name -eq 'HiddenFromAddressListsEnabled') {
+                        # An empty value is skipped, Set-Mailbox does not accept null
                         if ($null -ne $exoAccountProperty.Value) {
                             $splatUpdateExoAccount['HiddenFromAddressListsEnabled'] = [bool]::Parse($exoAccountProperty.Value)
-                            continue
                         }
+                        continue
                     }
                     $splatUpdateExoAccount[$exoAccountProperty.Name] = $exoAccountProperty.Value
                 }
@@ -475,7 +476,7 @@ try {
             'UpdateAccountEntra' {
                 $actionMessage = "updating created MS-Entra account with AccountReference [$($outputContext.AccountReference)]"
                 $bodyUpdateAccountEntra = @{}
-                foreach ($entraAccountProperty in ($actionContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, passwordProfile).PsObject.Properties ) {
+                foreach ($entraAccountProperty in ($actionContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, passwordProfile, managerId).PsObject.Properties ) {
                     $bodyUpdateAccountEntra["$($entraAccountProperty.Name)"] = $entraAccountProperty.Value
                 }
                 $bodyUpdateAccountEntra['id'] = $outputContext.AccountReference

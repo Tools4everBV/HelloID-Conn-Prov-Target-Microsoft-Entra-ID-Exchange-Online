@@ -42,7 +42,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -94,20 +94,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -155,109 +154,111 @@ try {
     $revokeSignInSessions = [bool]$actionContext.Configuration.revokeSignInSessionsOnDisable
 
     # Nothing to do for other origins than Reconciliation, unless revoking sign-in sessions is enabled
+    # No 'return' here: HelloID runs the script inside its own wrapper, and a return at script level ends that wrapper
+    # too, before HelloID reads $outputContext. The rest of the action is therefore in the else block.
     if ($actionContext.Origin -ne 'Reconciliation' -and -not $revokeSignInSessions) {
         Write-Information "Skipping action. [Origin] = [$($actionContext.Origin)]"
         $outputContext.Success = $true
-        return
     }
-
-    # Verify if [aRef] has a value
-    if ([string]::IsNullOrEmpty($($actionContext.References.Account))) {
-        throw 'The account reference could not be found'
-    }
-
-    # Setup Connection with Entra ID
-    $actionMessage = 'connecting to MS-Entra'
-    $certificate = Get-MSEntraCertificate
-    $entraToken = Get-MSEntraAccessToken -Certificate $certificate
-
-    Write-Information 'Verifying if a MS-Entra account exists'
-
-    # Get Entra account with onPremisesSyncEnabled property
-    $actionMessage = 'querying MS-Entra account'
-    try {
-        $correlatedAccountEntra = $null
-        $splatGetEntraUser = @{
-            Uri     = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)?`$select=id,userPrincipalName,accountEnabled,onPremisesSyncEnabled"
-            Method  = 'GET'
-            Headers = @{'Authorization' = "Bearer $($entraToken)" }
+    else {
+        # Verify if [aRef] has a value
+        if ([string]::IsNullOrEmpty($($actionContext.References.Account))) {
+            throw 'The account reference could not be found'
         }
-        $correlatedAccountEntra = Invoke-RestMethod @splatGetEntraUser -Verbose:$false
-        $outputContext.PreviousData = $correlatedAccountEntra | Select-Object -Property *
-    }
-    catch {
-        if ($_.Exception.Response.StatusCode -eq 404) {
+
+        # Setup Connection with Entra ID
+        $actionMessage = 'connecting to MS-Entra'
+        $certificate = Get-MSEntraCertificate
+        $entraToken = Get-MSEntraAccessToken -Certificate $certificate
+
+        Write-Information 'Verifying if a MS-Entra account exists'
+
+        # Get Entra account with onPremisesSyncEnabled property
+        $actionMessage = 'querying MS-Entra account'
+        try {
             $correlatedAccountEntra = $null
+            $splatGetEntraUser = @{
+                Uri     = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)?`$select=id,userPrincipalName,accountEnabled,onPremisesSyncEnabled"
+                Method  = 'GET'
+                Headers = @{'Authorization' = "Bearer $($entraToken)" }
+            }
+            $correlatedAccountEntra = Invoke-RestMethod @splatGetEntraUser -Verbose:$false
+            $outputContext.PreviousData = $correlatedAccountEntra | Select-Object -Property *
         }
-        else {
-            throw $_
+        catch {
+            if ($_.Exception.Response.StatusCode -eq 404) {
+                $correlatedAccountEntra = $null
+            }
+            else {
+                throw $_
+            }
         }
+
+        if ($null -eq $correlatedAccountEntra) {
+            throw 'MS-Entra account not found'
+        }
+
+        # Revoke sign-in sessions. Runs for every origin and also for AD synced accounts.
+        # This happens before the disable, so sessions are also revoked when the disable is blocked for AD synced accounts.
+        if ($revokeSignInSessions) {
+            # API docs: https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0&tabs=http
+            $actionMessage = "revoking sign in sessions of MS-Entra account with AccountReference [$($actionContext.References.Account)]"
+            $revokeUserSignInSplatParams = @{
+                Uri         = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)/revokeSignInSessions"
+                Headers     = @{'Authorization' = "Bearer $($entraToken)" }
+                ContentType = 'application/json;charset=utf-8'
+                Method      = 'POST'
+                Verbose     = $false
+                ErrorAction = 'Stop'
+            }
+            if (-not($actionContext.DryRun -eq $true)) {
+                $null = Invoke-RestMethod @revokeUserSignInSplatParams
+            }
+            else {
+                Write-Information "Dry run: would revoke sign in sessions of MS-Entra account [$($actionContext.References.Account)]"
+            }
+
+            $outputContext.AuditLogs.Add([PSCustomObject]@{
+                    Message = "Revoking sign in sessions of MS-Entra account [$($actionContext.References.Account)] was successful"
+                    IsError = $false
+                })
+        }
+
+        # Only process disable action when triggered from Reconciliation
+        if ($actionContext.Origin -eq 'Reconciliation') {
+            # Check if account is synchronized from on-premises
+            $actionMessage = "disabling MS-Entra account with AccountReference [$($actionContext.References.Account)]"
+            if ($correlatedAccountEntra.onPremisesSyncEnabled -eq $true) {
+                throw "Cannot disable user synchronized from on-premises Active Directory"
+            }
+
+            # Disable cloud-only account
+            Write-Information "Disabling cloud-only MS-Entra account with accountReference: [$($actionContext.References.Account)]"
+
+            $bodyUpdateAccountEntra = @{
+                accountEnabled = $false
+            }
+
+            $splatUpdateEntraAccount = @{
+                Uri         = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)"
+                Method      = 'PATCH'
+                Body        = $bodyUpdateAccountEntra | ConvertTo-Json -Depth 10
+                ContentType = 'application/json;charset=utf-8'
+                Headers     = @{'Authorization' = "Bearer $($entraToken)" }
+            }
+
+            if (-not($actionContext.DryRun -eq $true)) {
+                $null = Invoke-RestMethod @splatUpdateEntraAccount -Verbose:$false
+            }
+
+            $outputContext.AuditLogs.Add([PSCustomObject]@{
+                    Message = 'Disable MS-Entra account was successful (reconciliation)'
+                    IsError = $false
+                })
+        }
+
+        $outputContext.Success = $true
     }
-
-    if ($null -eq $correlatedAccountEntra) {
-        throw 'MS-Entra account not found'
-    }
-
-    # Revoke sign-in sessions. Runs for every origin and also for AD synced accounts.
-    # This happens before the disable, so sessions are also revoked when the disable is blocked for AD synced accounts.
-    if ($revokeSignInSessions) {
-        # API docs: https://learn.microsoft.com/en-us/graph/api/user-revokesigninsessions?view=graph-rest-1.0&tabs=http
-        $actionMessage = "revoking sign in sessions of MS-Entra account with AccountReference [$($actionContext.References.Account)]"
-        $revokeUserSignInSplatParams = @{
-            Uri         = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)/revokeSignInSessions"
-            Headers     = @{'Authorization' = "Bearer $($entraToken)" }
-            ContentType = 'application/json;charset=utf-8'
-            Method      = 'POST'
-            Verbose     = $false
-            ErrorAction = 'Stop'
-        }
-        if (-not($actionContext.DryRun -eq $true)) {
-            $null = Invoke-RestMethod @revokeUserSignInSplatParams
-        }
-        else {
-            Write-Information "Dry run: would revoke sign in sessions of MS-Entra account [$($actionContext.References.Account)]"
-        }
-
-        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                Message = "Revoking sign in sessions of MS-Entra account [$($actionContext.References.Account)] was successful"
-                IsError = $false
-            })
-    }
-
-    # Only process disable action when triggered from Reconciliation
-    if ($actionContext.Origin -eq 'Reconciliation') {
-        # Check if account is synchronized from on-premises
-        $actionMessage = "disabling MS-Entra account with AccountReference [$($actionContext.References.Account)]"
-        if ($correlatedAccountEntra.onPremisesSyncEnabled -eq $true) {
-            throw "Cannot disable user synchronized from on-premises Active Directory"
-        }
-
-        # Disable cloud-only account
-        Write-Information "Disabling cloud-only MS-Entra account with accountReference: [$($actionContext.References.Account)]"
-
-        $bodyUpdateAccountEntra = @{
-            accountEnabled = $false
-        }
-
-        $splatUpdateEntraAccount = @{
-            Uri         = "https://graph.microsoft.com/v1.0/users/$($actionContext.References.Account)"
-            Method      = 'PATCH'
-            Body        = $bodyUpdateAccountEntra | ConvertTo-Json -Depth 10
-            ContentType = 'application/json;charset=utf-8'
-            Headers     = @{'Authorization' = "Bearer $($entraToken)" }
-        }
-
-        if (-not($actionContext.DryRun -eq $true)) {
-            $null = Invoke-RestMethod @splatUpdateEntraAccount -Verbose:$false
-        }
-
-        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                Message = 'Disable MS-Entra account was successful (reconciliation)'
-                IsError = $false
-            })
-    }
-
-    $outputContext.Success = $true
 }
 catch {
     $outputContext.success = $false

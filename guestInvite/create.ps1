@@ -41,7 +41,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -93,20 +93,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -177,7 +176,7 @@ try {
     $actionMessage = "querying MS-Entra account where [$($correlationField)] [$($correlationValue)]"
     $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
     $splatGetEntraUser = @{
-        Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$($correlationField) eq '$($correlationValue)'&`$select=$selectPropertiesToGetUser"
+        Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$($correlationField) eq '$([uri]::EscapeDataString((("$correlationValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
         Method  = 'GET'
         Headers = @{'Authorization' = "Bearer $($entraToken)" }
     }
@@ -191,7 +190,7 @@ try {
         if (-not [String]::IsNullOrEmpty($personContext.Manager.ExternalId)) {
             $actionMessage = "querying MS-Entra-Exo Manager Account employeeId eq [$($personContext.Manager.ExternalId)]"
             $splatGetEntraManager = @{
-                Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=employeeId eq '$($personContext.Manager.ExternalId)'&`$select=id"
+                Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=employeeId eq '$([uri]::EscapeDataString((("$($personContext.Manager.ExternalId)") -replace "'", "''")))'&`$select=id"
                 Method  = 'GET'
                 Headers = @{'Authorization' = "Bearer $($entraToken)" }
             }
@@ -203,12 +202,12 @@ try {
                     })
             }
         }
-    }
-    else {
-        $outputContext.AuditLogs.Add([PSCustomObject]@{
-                Message = 'Set Manager on create is enabled, but no manager externalId is found on the person object. Skipping manager assignment.'
-                IsError = $false
-            })
+        else {
+            $outputContext.AuditLogs.Add([PSCustomObject]@{
+                    Message = 'Set Manager on create is enabled, but no manager externalId is found on the person object. Skipping manager assignment.'
+                    IsError = $false
+                })
+        }
     }
 
     $actionList = [System.Collections.Generic.list[string]]::new()

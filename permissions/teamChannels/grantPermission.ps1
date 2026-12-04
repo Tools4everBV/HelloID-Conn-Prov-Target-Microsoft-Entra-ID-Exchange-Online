@@ -25,13 +25,22 @@ function Resolve-MS-Entra-ExoError {
 
         try {
             if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {
-                $httpErrorObj.ErrorDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
+                $parsedErrorDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
+                if ($null -ne $parsedErrorDetails) {
+                    $httpErrorObj.ErrorDetails = $parsedErrorDetails
+                }
             }
             elseif ($ErrorObject.Exception.GetType().FullName -eq 'System.Net.WebException') {
                 if ($null -ne $ErrorObject.Exception.Response) {
+                    # Windows PowerShell 5.1 only fills ErrorDetails for a response with a Content-Length (Graph sends
+                    # chunked responses), so the body is read from the response and parsed like ErrorDetails
                     $streamReaderResponse = [System.IO.StreamReader]::new($ErrorObject.Exception.Response.GetResponseStream()).ReadToEnd()
                     if (-not [string]::IsNullOrEmpty($streamReaderResponse)) {
                         $httpErrorObj.ErrorDetails = $streamReaderResponse
+                        $parsedErrorDetails = $streamReaderResponse | ConvertFrom-Json
+                        if ($null -ne $parsedErrorDetails) {
+                            $httpErrorObj.ErrorDetails = $parsedErrorDetails
+                        }
                     }
                 }
             }
@@ -43,7 +52,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -94,20 +103,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -148,6 +156,23 @@ function Get-MSEntraCertificate {
     catch {
         $PSCmdlet.ThrowTerminatingError($_)
     }
+}
+function Get-TeamsChannelMembers {
+    # All direct members of a channel, following @odata.nextLink
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$TeamId,
+        [Parameter(Mandatory)][string]$ChannelId,
+        [Parameter(Mandatory)][object]$Headers
+    )
+    $members = [System.Collections.Generic.List[object]]::new()
+    $uri = "https://graph.microsoft.com/v1.0/teams/$($TeamId)/channels/$($ChannelId)/members"
+    do {
+        $response = Invoke-RestMethod -Uri $uri -Headers $Headers -Method 'GET' -Verbose:$false -ErrorAction 'Stop'
+        foreach ($member in @($response.value)) { $members.Add($member) }
+        $uri = $response.'@odata.nextLink'
+    } while (-not [string]::IsNullOrEmpty($uri))
+    Write-Output $members -NoEnumerate
 }
 #endregion functions
 
@@ -198,7 +223,27 @@ try {
     }
 
     if (-Not($actionContext.DryRun -eq $true)) {
-        $grantedPermission = Invoke-RestMethod @grantPermissionSplatParams
+        try {
+            $grantedPermission = Invoke-RestMethod @grantPermissionSplatParams
+        }
+        catch {
+            $grantError = $_
+            $grantActionMessage = $actionMessage
+            # Already a member of the channel with this role counts as success, any other error is rethrown
+            $actionMessage = "checking if account is already a member of teams channel [$($actionContext.PermissionDisplayName)] with id [$($actionContext.References.Permission.ChannelId)]"
+            $channelMembers = Get-TeamsChannelMembers -TeamId $actionContext.References.Permission.TeamId -ChannelId $actionContext.References.Permission.ChannelId -Headers $headers
+            if ($actionContext.References.Permission.Role -eq "Member") {
+                $existingMember = $channelMembers | Where-Object { $_.userId -eq $actionContext.References.Account -and @($_.roles).Count -eq 0 }
+            }
+            else {
+                $existingMember = $channelMembers | Where-Object { $_.userId -eq $actionContext.References.Account -and @($_.roles) -contains $actionContext.References.Permission.Role }
+            }
+            if (($existingMember | Measure-Object).Count -eq 0) {
+                $actionMessage = $grantActionMessage
+                throw $grantError
+            }
+            Write-Information "Account with AccountReference [$($actionContext.References.Account)] already has role [$($actionContext.References.Permission.Role)] in teams channel [$($actionContext.References.Permission.ChannelId)]"
+        }
 
         $outputContext.success = $true
         $outputContext.AuditLogs.Add([PSCustomObject]@{
@@ -208,7 +253,8 @@ try {
             })
     }
     else {
-        Write-Warning "DryRun: Would grant role [$($actionContext.References.Permission.Role)] teams channel [$($actionContext.References.Permission.ChannelId)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+        Write-Information "[DryRun] Would grant role [$($actionContext.References.Permission.Role)] teams channel [$($actionContext.References.Permission.ChannelId)] to account with AccountReference: $($actionContext.References.Account | ConvertTo-Json)."
+        $outputContext.success = $true
     }
 }
 catch {
