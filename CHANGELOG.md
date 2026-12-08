@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [2.8.2] - 2026-12-08
 
 ### Added
 - **Dynamic Exchange permissions and resources**, ported from the [ExchangeOnline connector](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-ExchangeOnline) to the Exchange Admin API (no ExchangeOnlineManagement module), with retries within the action deadline and DryRun support:
