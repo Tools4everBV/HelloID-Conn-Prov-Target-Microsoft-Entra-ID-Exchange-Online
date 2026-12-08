@@ -24,13 +24,22 @@ function Resolve-MS-Entra-ExoError {
 
         try {
             if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {
-                $httpErrorObj.ErrorDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
+                $parsedErrorDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
+                if ($null -ne $parsedErrorDetails) {
+                    $httpErrorObj.ErrorDetails = $parsedErrorDetails
+                }
             }
             elseif ($ErrorObject.Exception.GetType().FullName -eq 'System.Net.WebException') {
                 if ($null -ne $ErrorObject.Exception.Response) {
+                    # Windows PowerShell 5.1 only fills ErrorDetails for a response with a Content-Length (Graph sends
+                    # chunked responses), so the body is read from the response and parsed like ErrorDetails
                     $streamReaderResponse = [System.IO.StreamReader]::new($ErrorObject.Exception.Response.GetResponseStream()).ReadToEnd()
                     if (-not [string]::IsNullOrEmpty($streamReaderResponse)) {
                         $httpErrorObj.ErrorDetails = $streamReaderResponse
+                        $parsedErrorDetails = $streamReaderResponse | ConvertFrom-Json
+                        if ($null -ne $parsedErrorDetails) {
+                            $httpErrorObj.ErrorDetails = $parsedErrorDetails
+                        }
                     }
                 }
             }
@@ -42,7 +51,7 @@ function Resolve-MS-Entra-ExoError {
                 $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.code): $($errorDetailsObject.error.message)"
             }
             elseif ($errorDetailsObject.error.details.message) {
-                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.details.message)"
+                $httpErrorObj.FriendlyMessage = "$($errorDetailsObject.error.details.code): $($errorDetailsObject.error.details.message)"
             }
             else {
                 $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
@@ -93,20 +102,19 @@ function Get-MSEntraAccessToken {
         } | ConvertTo-Json
         $base64Payload = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($payload)).Replace('+', '-').Replace('/', '_').Replace('=', '')
 
-        # Extract the private key from the certificate
-        $rsaPrivate = $Certificate.PrivateKey
-        $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new()
-        $rsa.ImportParameters($rsaPrivate.ExportParameters($true))
+        # The RSA private key of the certificate: works for exportable and non-exportable keys (CSP and CNG)
+        if (-not $Certificate.HasPrivateKey) {
+            throw "The certificate does not have a private key."
+        }
+        $rsa = [System.Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($Certificate)
+        if ($null -eq $rsa) {
+            throw "The private key of the certificate is not an RSA key."
+        }
 
         # Sign the JWT
         $signatureInput = "$base64Header.$base64Payload"
-        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), 'SHA256')
+        $signature = $rsa.SignData([Text.Encoding]::UTF8.GetBytes($signatureInput), [System.Security.Cryptography.HashAlgorithmName]::SHA256, [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
         $base64Signature = [System.Convert]::ToBase64String($signature).Replace('+', '-').Replace('/', '_').Replace('=', '')
-
-        # Ensure the certificate has a private key
-        if (-not $Certificate.HasPrivateKey -or -not $Certificate.PrivateKey) {
-            throw "The certificate does not have a private key."
-        }
 
         # Create the JWT token
         $jwtToken = "$($base64Header).$($base64Payload).$($base64Signature)"
@@ -215,8 +223,21 @@ try {
                     $null = Invoke-RestMethod @splatGrantPermission
                 }
                 catch {
-                    if (($_.ErrorDetails.Message | ConvertFrom-Json).error.message -ne 'One or more added object references already exist for the following modified properties: ''owners''.') {
-                        throw $_.ErrorDetails.Message
+                    $grantError = $_
+                    $grantErrorBody = $grantError.ErrorDetails.Message
+                    if ([string]::IsNullOrEmpty($grantErrorBody) -and $grantError.Exception.GetType().FullName -eq 'System.Net.WebException' -and $null -ne $grantError.Exception.Response) {
+                        # Windows PowerShell 5.1 only fills ErrorDetails for a response with a Content-Length (Graph sends
+                        # chunked responses). The response can be read once, so the body is kept in ErrorDetails for the error handling.
+                        $grantErrorBody = [System.IO.StreamReader]::new($grantError.Exception.Response.GetResponseStream()).ReadToEnd()
+                        $grantError.ErrorDetails = $grantErrorBody
+                    }
+                    $grantErrorMessage = $null
+                    if (-not [string]::IsNullOrEmpty($grantErrorBody)) {
+                        $grantErrorMessage = try { ($grantErrorBody | ConvertFrom-Json).error.message } catch { $null }
+                    }
+                    # Already a owner counts as success, any other error is rethrown with its HTTP details
+                    if ($grantErrorMessage -ne 'One or more added object references already exist for the following modified properties: ''owners''.') {
+                        throw $grantError
                     }
                 }
             }
