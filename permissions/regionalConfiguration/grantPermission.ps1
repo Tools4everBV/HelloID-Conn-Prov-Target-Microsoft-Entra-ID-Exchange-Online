@@ -169,23 +169,29 @@ function Resolve-MS-Entra-ExoError {
             $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
         }
 
-        # Without a response body (for example some 403 errors) the reason is only in the response headers
+        # Without a readable response body (for example some 403 errors) Exchange Online does not give a reason in the message
         if ($httpErrorObj.FriendlyMessage -eq $ErrorObject.Exception.Message) {
             try {
-                $responseHeaders = $ErrorObject.Exception.Response.Headers
-                $diagnostics = foreach ($headerName in @('x-ms-diagnostics', 'WWW-Authenticate', 'request-id')) {
+                $response = $ErrorObject.Exception.Response
+                if ([int]$response.StatusCode -eq 403) {
+                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) Check the API permission and Entra ID role of the app registration (see the README)."
+                }
+
+                $headerValues = @{}
+                foreach ($headerName in @('x-ms-diagnostics', 'request-id')) {
                     if ($PSVersionTable.PSVersion.Major -le 5) {
-                        $headerValue = $responseHeaders[$headerName]
+                        $headerValues[$headerName] = $response.Headers[$headerName]
                     }
                     else {
-                        $headerValue = ($responseHeaders | Where-Object { $_.Key -eq $headerName }).Value -join ', '
-                    }
-                    if (-not [string]::IsNullOrEmpty($headerValue)) {
-                        "$($headerName): $($headerValue)"
+                        $headerValues[$headerName] = ($response.Headers | Where-Object { $_.Key -eq $headerName }).Value -join ', '
                     }
                 }
-                if ($diagnostics) {
-                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) [$($diagnostics -join ' | ')]"
+                if (-not [string]::IsNullOrEmpty($headerValues['x-ms-diagnostics'])) {
+                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) [$($headerValues['x-ms-diagnostics'])]"
+                }
+                # Only for the log, to trace the request in a support case with Microsoft
+                if (-not [string]::IsNullOrEmpty($headerValues['request-id'])) {
+                    $httpErrorObj.ErrorDetails = "$($httpErrorObj.ErrorDetails) [request-id: $($headerValues['request-id'])]"
                 }
             }
             catch {
