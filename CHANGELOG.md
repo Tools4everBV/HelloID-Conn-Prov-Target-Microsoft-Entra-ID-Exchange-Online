@@ -4,6 +4,9 @@ All notable changes to this project will be documented in this file. The format 
 
 ## [Unreleased]
 
+### Changed
+- **permissions/exchangeGroups/README.md** and the main README: the Exchange group permissions need the Entra ID role **Exchange Administrator** instead of Exchange Recipient Administrator, because of `BypassSecurityGroupManagerCheck`. With Exchange Recipient Administrator, the grant fails with `403 (Forbidden)`. **Action required when updating**: assign this role to the app registration when these permissions are used.
+
 ### Fixed
 - **create.ps1** and **uniquenessCheck.ps1**: the temporary fallback value in `givenName`/`FirstName` now has the prefix `HID-`, so the fallback no longer matches another person whose first name equals the correlation value ([issue #60](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-Microsoft-Entra-ID-Exchange-Online/issues/60)). **Action required when updating**: update both scripts together, and first check for accounts of a failed create that still have the correlation value without prefix as `givenName`; these are no longer found by the fallback.
 - **Exchange permission and resource scripts** (18 scripts): the error message now contains the response of Exchange Online when it is not valid JSON (at most 500 characters). Only when there is no response body, or PowerShell cannot decompress it (`System.IO.InvalidDataException`), the response headers `x-ms-diagnostics`, `WWW-Authenticate` and `request-id` are added when present. Before, an error without a JSON body was only logged as `403 (Forbidden)`.
