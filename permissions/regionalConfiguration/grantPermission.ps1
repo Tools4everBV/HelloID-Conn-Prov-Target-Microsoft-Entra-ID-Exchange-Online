@@ -131,13 +131,7 @@ function Resolve-MS-Entra-ExoError {
         }
 
         try {
-            # When PowerShell cannot read (decompress) the response body, ErrorDetails contains that .NET exception instead of the response
-            if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message) -and $ErrorObject.ErrorDetails.Message -notmatch '^\s*System\.[\w.]+Exception:') {
-                # Keep the raw response, so it is still logged when it is not valid JSON
-                $httpErrorObj.ErrorDetails = "$($ErrorObject.Exception.Message) $($ErrorObject.ErrorDetails.Message)"
-                if ($httpErrorObj.ErrorDetails.Length -gt 500) {
-                    $httpErrorObj.ErrorDetails = "$($httpErrorObj.ErrorDetails.Substring(0, 500))..."
-                }
+            if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {
                 $parsedDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
                 if ($null -ne $parsedDetails) {
                     $httpErrorObj.ErrorDetails = $parsedDetails
@@ -168,35 +162,9 @@ function Resolve-MS-Entra-ExoError {
         catch {
             $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
         }
-
-        # Without a readable response body (for example some 403 errors) Exchange Online does not give a reason in the message
-        if ($httpErrorObj.FriendlyMessage -eq $ErrorObject.Exception.Message) {
-            try {
-                $response = $ErrorObject.Exception.Response
-                if ([int]$response.StatusCode -eq 403) {
-                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) Check the API permission and Entra ID role of the app registration (see the README)."
-                }
-
-                $headerValues = @{}
-                foreach ($headerName in @('x-ms-diagnostics', 'request-id')) {
-                    if ($PSVersionTable.PSVersion.Major -le 5) {
-                        $headerValues[$headerName] = $response.Headers[$headerName]
-                    }
-                    else {
-                        $headerValues[$headerName] = ($response.Headers | Where-Object { $_.Key -eq $headerName }).Value -join ', '
-                    }
-                }
-                if (-not [string]::IsNullOrEmpty($headerValues['x-ms-diagnostics'])) {
-                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) [$($headerValues['x-ms-diagnostics'])]"
-                }
-                # Only for the log, to trace the request in a support case with Microsoft
-                if (-not [string]::IsNullOrEmpty($headerValues['request-id'])) {
-                    $httpErrorObj.ErrorDetails = "$($httpErrorObj.ErrorDetails) [request-id: $($headerValues['request-id'])]"
-                }
-            }
-            catch {
-                Write-Verbose 'Could not read the response headers'
-            }
+        # Exchange Online does not give a readable reason for a 403
+        if ($httpErrorObj.FriendlyMessage -eq $ErrorObject.Exception.Message -and [int]$ErrorObject.Exception.Response.StatusCode -eq 403) {
+            $httpErrorObj.FriendlyMessage += ' Check the API permission and Entra ID role of the app registration (see the README).'
         }
         Write-Output $httpErrorObj
     }
