@@ -10,6 +10,8 @@
 # Note that the property name should be the same! The givenName in Entra corresponds to FirstName in EXO.
 $entraMailboxFallbackLookupProperty = 'givenName'
 $exchangeMailboxFallbackLookupProperty = 'FirstName'
+# Makes the temporary fallback value different from a real first name. Must be the same as in uniquenessCheck.ps1.
+$fallbackMarkerPrefix = 'HID-'
 
 # Department can't be empty and should be set to $null
 if ($actionContext.Data.PSObject.Properties.Name -contains 'department' -and [string]::IsNullOrWhiteSpace($actionContext.Data.department)) {
@@ -227,6 +229,8 @@ try {
         $correlationField = $correlationField.replace('.', '/')
     }
 
+    $fallbackValue = "$($fallbackMarkerPrefix)$($correlationValue)"
+
     # Get Entra account
     $actionMessage = "querying MS-Entra account where [$($correlationField)] [$($correlationValue)]"
     $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
@@ -243,22 +247,22 @@ try {
     # The fallback is only needed with Exchange Online integration (the mailbox is created before the correlation value is set)
     if ($correlatedAccountEntra.Count -eq 0 -and $actionContext.Configuration.ExchangeOnlineIntegration) {
         # Fallback
-        $actionMessage = "querying MS-Entra account where [$entraMailboxFallbackLookupProperty] = [$($correlationValue)]"
+        $actionMessage = "querying MS-Entra account where [$entraMailboxFallbackLookupProperty] = [$($fallbackValue)]"
         $selectPropertiesToGetUser = 'id,' + (($outputContext.Data | Select-Object * -ExcludeProperty ExchangeOnline, managerId ).PSObject.Properties.Name -join ',')
         $splatGetEntraUser = @{
-            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$([uri]::EscapeDataString((("$correlationValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
+            Uri     = "https://graph.microsoft.com/v1.0/users?`$filter=$entraMailboxFallbackLookupProperty eq '$([uri]::EscapeDataString((("$fallbackValue") -replace "'", "''")))'&`$select=$selectPropertiesToGetUser"
             Method  = 'GET'
             Headers = @{'Authorization' = "Bearer $($entraToken)" }
         }
         $correlatedAccountEntraFallBack = (Invoke-RestMethod @splatGetEntraUser).value
         if ($correlatedAccountEntraFallBack.Count -eq 1) {
             $outputContext.AuditLogs.Add(@{
-                    Message = "Retrying account creation. The Entra account was found using fallback property [$entraMailboxFallbackLookupProperty] = [$($correlationValue)] and resuming follow-up actions for the previously failed creation."
+                    Message = "Retrying account creation. The Entra account was found using fallback property [$entraMailboxFallbackLookupProperty] = [$($fallbackValue)] and resuming follow-up actions for the previously failed creation."
                     IsError = $false
                 })
         }
         if ($correlatedAccountEntraFallBack.Count -gt 1) {
-            throw "Multiple Extra accounts found based on [$entraMailboxFallbackLookupProperty eq $($correlationValue)]"
+            throw "Multiple Extra accounts found based on [$entraMailboxFallbackLookupProperty eq $($fallbackValue)]"
         }
     }
 
@@ -408,7 +412,7 @@ try {
                     ResetPasswordOnNextLogon  = [bool]($actionContext.Data.passwordProfile.forceChangePasswordNextSignIn)
                     Password                  = ConvertTo-SecureString -String $actionContext.Data.passwordProfile.password -AsPlainText -Force
                 }
-                $createExoAccountSplatParams["$exchangeMailboxFallbackLookupProperty"] = "$correlationValue"
+                $createExoAccountSplatParams["$exchangeMailboxFallbackLookupProperty"] = $fallbackValue
 
                 if (-not($actionContext.DryRun -eq $true)) {
                     # Create mailbox. This subsequently creates a entra account

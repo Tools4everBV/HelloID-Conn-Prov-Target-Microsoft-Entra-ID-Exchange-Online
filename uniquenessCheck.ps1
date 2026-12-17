@@ -12,7 +12,8 @@ $correlationField = 'employeeId'
 $correlationValue = $personContext.Person.ExternalId
 
 $entraMailboxFallbackLookupProperty = 'givenName'
-$entraMailboxFallbackLookupPropertyValue = $personContext.Person.ExternalId
+# The prefix must be the same as $fallbackMarkerPrefix in create.ps1
+$entraMailboxFallbackLookupPropertyValue = "HID-$($personContext.Person.ExternalId)"
 
 #region functions
 function Resolve-MS-Entra-ExoError {

@@ -231,7 +231,7 @@ The correlation configuration is used to specify which properties will be used t
 > Similarly, if you use a different fallback property, update:
 > ```powershell
 > $entraMailboxFallbackLookupProperty = 'givenName'  # Change if using a different fallback
-> $entraMailboxFallbackLookupPropertyValue = $personContext.Person.ExternalId  # Change if using a different value
+> $entraMailboxFallbackLookupPropertyValue = "HID-$($personContext.Person.ExternalId)"  # Change if using a different value or prefix
 > ```
 
 ### Field mapping
@@ -250,7 +250,7 @@ Initial correlation is based on the `EmployeeId` with a fall back to `GivenName`
 #### Fallback property (ExO only)
 
 A fallback is necessary because when creating an account using `New-Mailbox`, it’s not possible to immediately set the correlation value.
-Therefore, when the account is created, the correlation value (employeeId) is temporarily placed in the `GivenName`/`FirstName` field.
+Therefore, when the account is created, the correlation value (employeeId) with the prefix `HID-` (for example `HID-12345`) is temporarily placed in the `GivenName`/`FirstName` field. The prefix prevents a match with a person whose real first name equals the correlation value.
 Afterward, a separate action is performed to correctly set the correlation value and restore the `FirstName` to the correct value.
 
 A create of an EXO account consists of 4 or 5 actions:
@@ -262,7 +262,7 @@ A create of an EXO account consists of 4 or 5 actions:
 
 `UpdateAccountExo` has a retry mechanism with 5 attempts, because it can happen that the account is not immediately found after it’s created. (This problem does not occur within MS Entra).
 
-If one of these individual action fails, the entire create operation fails. During a retry, a normal correlation attempt is first made. If no match is found, the script tries to find the account based on the `FirstName`, where the correlation value was temporarily stored earlier. If an account is found using this fallback method, the script treats it as a create operation rather than a correlate. It then performs the same actions as a regular create, except for executing `New-Mailbox`.
+If one of these individual action fails, the entire create operation fails. During a retry, a normal correlation attempt is first made. If no match is found, the script tries to find the account based on the `FirstName`, where the prefixed correlation value was temporarily stored earlier. If an account is found using this fallback method, the script treats it as a create operation rather than a correlate. It then performs the same actions as a regular create, except for executing `New-Mailbox`.
 
 Fall back must be configured within the _create_ lifecycle action.
 
@@ -271,10 +271,11 @@ Fall back must be configured within the _create_ lifecycle action.
 # Note that the property name should be the same! The givenName in Entra corresponds to FirstName in EXO.
 $entraMailboxFallbackLookupProperty = 'givenName'
 $exchangeMailboxFallbackLookupProperty = 'FirstName'
+$fallbackMarkerPrefix = 'HID-'
 ```
 
 > [!IMPORTANT]
-> If you change the fallback property, you must also update the same configuration in `uniquenessCheck.ps1`. See [Correlation configuration](#correlation-configuration) for details.
+> If you change the fallback property or the prefix, you must also update the same configuration in `uniquenessCheck.ps1`. See [Correlation configuration](#correlation-configuration) for details.
 
 #### properties without the exchangeOnline prefix
 
