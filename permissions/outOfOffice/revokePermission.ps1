@@ -121,6 +121,11 @@ function Resolve-MS-Entra-ExoError {
 
         try {
             if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {
+                # Keep the raw response, so it is still logged when it is not valid JSON
+                $httpErrorObj.ErrorDetails = "$($ErrorObject.Exception.Message) $($ErrorObject.ErrorDetails.Message)"
+                if ($httpErrorObj.ErrorDetails.Length -gt 500) {
+                    $httpErrorObj.ErrorDetails = "$($httpErrorObj.ErrorDetails.Substring(0, 500))..."
+                }
                 $parsedDetails = $ErrorObject.ErrorDetails.Message | ConvertFrom-Json
                 if ($null -ne $parsedDetails) {
                     $httpErrorObj.ErrorDetails = $parsedDetails
@@ -150,6 +155,30 @@ function Resolve-MS-Entra-ExoError {
         }
         catch {
             $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
+        }
+
+        # Without a response body (for example some 403 errors) the reason is only in the response headers
+        if ($httpErrorObj.FriendlyMessage -eq $ErrorObject.Exception.Message) {
+            try {
+                $responseHeaders = $ErrorObject.Exception.Response.Headers
+                $diagnostics = foreach ($headerName in @('x-ms-diagnostics', 'WWW-Authenticate', 'request-id')) {
+                    if ($PSVersionTable.PSVersion.Major -le 5) {
+                        $headerValue = $responseHeaders[$headerName]
+                    }
+                    else {
+                        $headerValue = ($responseHeaders | Where-Object { $_.Key -eq $headerName }).Value -join ', '
+                    }
+                    if (-not [string]::IsNullOrEmpty($headerValue)) {
+                        "$($headerName): $($headerValue)"
+                    }
+                }
+                if ($diagnostics) {
+                    $httpErrorObj.FriendlyMessage = "$($httpErrorObj.FriendlyMessage) [$($diagnostics -join ' | ')]"
+                }
+            }
+            catch {
+                Write-Verbose 'Could not read the response headers'
+            }
         }
         Write-Output $httpErrorObj
     }

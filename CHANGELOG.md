@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Fixed
+- **Exchange permission and resource scripts** (18 scripts): the error message now contains the response of Exchange Online when it is not valid JSON (at most 500 characters). Only when there is no response body, the response headers `x-ms-diagnostics`, `WWW-Authenticate` and `request-id` are added when present. Before, an error without a JSON body was only logged as `403 (Forbidden)`.
+
 ## [2.8.2] - 2026-12-08
 
 ### Added
