@@ -281,6 +281,11 @@ $fallbackMarkerPrefix = 'HID-'
 
 Mapped properties without the `exchangeOnline` prefix are updated through _GraphAPI_.
 
+#### employeeOrgData
+
+> [!IMPORTANT]
+> Map `employeeOrgData.division` and `employeeOrgData.costCenter` only for **Create** and **Update**. Microsoft Graph [sets the omitted property to `null`](https://learn.microsoft.com/en-us/graph/api/resources/employeeorgdata?view=graph-rest-1.0) when only one of them is sent. The update script always sends both, with the current value of the property that does not change. The enable, disable and delete scripts only send the mapped properties, so the other property would be cleared.
+
 #### Hardcoded boolean values
 
 In the field mapping, we use one example property: `HiddenFromAddressListsEnabled`. This property is a boolean, and its value is hardcoded in the code for conversion.

@@ -194,7 +194,10 @@ function ConvertTo-EntraUpdateBody {
         $PropertiesChanged,
 
         [Parameter()]
-        $Data
+        $Data,
+
+        [Parameter()]
+        $CurrentAccount
     )
     try {
         if ($null -eq $PropertiesChanged ) {
@@ -209,6 +212,12 @@ function ConvertTo-EntraUpdateBody {
                 $subPropertyName = ($property.Name -Split '\.')[1]
                 if (-not $body.ContainsKey($parentPropertyName)) {
                     $body[$parentPropertyName] = @{}
+                    if ($parentPropertyName -eq 'employeeOrgData') {
+                        # Graph sets an omitted property of employeeOrgData to null, so start with the current values
+                        foreach ($orgDataProperty in @('costCenter', 'division')) {
+                            $body[$parentPropertyName][$orgDataProperty] = $CurrentAccount.employeeOrgData.$orgDataProperty
+                        }
+                    }
                 }
                 $body[$parentPropertyName][$subPropertyName] = $Data.$parentPropertyName.$subPropertyName
             }
@@ -440,7 +449,7 @@ try {
             'UpdateAccountEntra' {
                 Write-Information "Entra Account property(s) required to update: $($propertiesChangedEntra.Name -join ', ')"
                 $actionMessage = "Update Entra account with accountReference [$($actionContext.References.Account)]"
-                $updateBodyEntra = ConvertTo-EntraUpdateBody -PropertiesChanged $propertiesChangedEntra -Data $actionContext.Data
+                $updateBodyEntra = ConvertTo-EntraUpdateBody -PropertiesChanged $propertiesChangedEntra -Data $actionContext.Data -CurrentAccount $correlatedAccountEntra
 
                 if (-not($actionContext.DryRun -eq $true)) {
                     Write-Information "Updating MS-Entra-Exo account with accountReference: [$($actionContext.References.Account)]"
