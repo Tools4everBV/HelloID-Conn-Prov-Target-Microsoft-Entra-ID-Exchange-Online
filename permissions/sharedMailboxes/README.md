@@ -66,5 +66,20 @@ These scripts use the [Exchange Online Admin API](https://learn.microsoft.com/en
 
 The lookup in `subPermissions.ps1` and the import in `subPermissionsImport.ps1` use `-Filter` on `Get-Mailbox` via the beta `InvokeCommand` endpoint.
 
+### Validation issue `Duplicate entries` after the import
+The entitlement import can show validation issues with data field `AccountReference` and reason `Duplicate entries`, for example on a `Send As` permission. The same person then has the same right more than once on the shared mailbox in Exchange Online. This often happens after a migration.
+
+The customer solves this in Exchange Online by removing the duplicate right. Find the duplicates of a shared mailbox with the ExchangeOnlineManagement module:
+
+```powershell
+# Send As
+Get-RecipientPermission -Identity '<shared mailbox>' | Where-Object { $_.AccessRights -contains 'SendAs' } | Group-Object Trustee | Where-Object Count -gt 1
+
+# Full Access
+Get-MailboxPermission -Identity '<shared mailbox>' | Where-Object { $_.AccessRights -contains 'FullAccess' -and -not $_.IsInherited -and -not $_.Deny } | Group-Object User | Where-Object Count -gt 1
+```
+
+Remove the right with `Remove-RecipientPermission` (Send As) or `Remove-MailboxPermission` (Full Access). Then check which rights are left: if the person has none left but still needs the right, grant it again once. Run the import again afterwards.
+
 ### Send As after large batches
 When Exchange Online switches backend server between consecutive Send As changes on the same mailbox, the newest changes can be overwritten without an error. Check Send As after large batches (first enforcement, a business rule for a whole department). See the CHANGELOG (Known limitations).

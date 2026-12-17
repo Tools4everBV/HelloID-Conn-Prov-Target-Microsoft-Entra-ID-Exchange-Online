@@ -6,6 +6,7 @@ All notable changes to this project will be documented in this file. The format 
 
 ### Changed
 - **permissions/exchangeGroups/README.md** and the main README: the Exchange group permissions need the Entra ID role **Exchange Administrator** instead of Exchange Recipient Administrator, because of `BypassSecurityGroupManagerCheck`. With Exchange Recipient Administrator, the grant fails with `403 (Forbidden)`. **Action required when updating**: assign this role to the app registration when these permissions are used.
+- **permissions/sharedMailboxes/README.md**: explains the validation issue `Duplicate entries` after the entitlement import (the same right is present more than once in Exchange Online) and how to solve it.
 
 ### Fixed
 - **update.ps1**: changing only `employeeOrgData.division` or `employeeOrgData.costCenter` no longer clears the other one. Microsoft Graph sets an omitted property of `employeeOrgData` to `null`, so both are now sent ([issue #61](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-Microsoft-Entra-ID-Exchange-Online/issues/61)). The README explains to map them only for Create and Update.
