@@ -136,7 +136,8 @@ function Resolve-MS-Entra-ExoError {
         }
 
         try {
-            if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message)) {
+            # When PowerShell cannot read (decompress) the response body, ErrorDetails contains that .NET exception instead of the response
+            if (-not [string]::IsNullOrEmpty($ErrorObject.ErrorDetails.Message) -and $ErrorObject.ErrorDetails.Message -notmatch '^\s*System\.[\w.]+Exception:') {
                 # Keep the raw response, so it is still logged when it is not valid JSON
                 $httpErrorObj.ErrorDetails = "$($ErrorObject.Exception.Message) $($ErrorObject.ErrorDetails.Message)"
                 if ($httpErrorObj.ErrorDetails.Length -gt 500) {
