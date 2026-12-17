@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [Unreleased]
+
+### Changed
+- **permissions/exchangeGroups/README.md** and the main README: the Exchange group permissions need the Entra ID role **Exchange Administrator** instead of Exchange Recipient Administrator, because of `BypassSecurityGroupManagerCheck`. With Exchange Recipient Administrator, the grant fails with `403 (Forbidden)`. **Action required when updating**: assign this role to the app registration when these permissions are used.
+- **permissions/sharedMailboxes/README.md**: explains the validation issue `Duplicate entries` after the entitlement import (the same right is present more than once in Exchange Online) and how to solve it.
+
+### Fixed
+- **update.ps1**: changing only `employeeOrgData.division` or `employeeOrgData.costCenter` no longer clears the other one. Microsoft Graph sets an omitted property of `employeeOrgData` to `null`, so both are now sent ([issue #61](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-Microsoft-Entra-ID-Exchange-Online/issues/61)). The README explains to map them only for Create and Update.
+- **create.ps1** and **uniquenessCheck.ps1**: the temporary fallback value in `givenName`/`FirstName` now has the prefix `HID-`, so the fallback no longer matches another person whose first name equals the correlation value ([issue #60](https://github.com/Tools4everBV/HelloID-Conn-Prov-Target-Microsoft-Entra-ID-Exchange-Online/issues/60)). **Action required when updating**: update both scripts together, and first check for accounts of a failed create that still have the correlation value without prefix as `givenName`; these are no longer found by the fallback.
+- **Exchange permission and resource scripts** (18 scripts): a `403 (Forbidden)` without a readable reason from Exchange Online now has a hint to check the API permission and Entra ID role of the app registration.
+
 ## [2.8.2] - 2026-12-08
 
 ### Added

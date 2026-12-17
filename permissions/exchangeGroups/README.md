@@ -52,8 +52,12 @@ These scripts use the [Exchange Online Admin API](https://learn.microsoft.com/en
 | Type                                                   | Permission                                                    |
 | ------------------------------------------------------ | ------------------------------------------------------------- |
 | API permission (Office 365 Exchange Online, application) | `Exchange.AdminAPI.ManageAsApp` (formerly `Exchange.ManageAsApp` / `Exchange.ManageAsAppV2`) |
-| Entra ID role assigned to the app registration         | **Exchange Recipient Administrator**                          |
+| Entra ID role assigned to the app registration         | **Exchange Administrator**                                    |
+
 > **Note:** this permission is not in the Microsoft Graph list. In the App Registration go to **API permissions** > **Add a permission** > **APIs my organization uses**, search for **Office 365 Exchange Online**, choose **Application permissions** and grant admin consent.
+
+> [!IMPORTANT]
+> **Exchange Recipient Administrator is not enough for these scripts.** Grant and revoke use `BypassSecurityGroupManagerCheck`, because the app registration is not an owner (`ManagedBy`) of the groups. According to the [Microsoft documentation](https://learn.microsoft.com/en-us/powershell/module/exchangepowershell/add-distributiongroupmember#-bypasssecuritygroupmanagercheck), this requires the Exchange role group *Organization Management* or the Exchange role *Security Group Creation and Membership*. With only Exchange Recipient Administrator, grant fails with `403 (Forbidden)`.
 
 ## Remarks
 

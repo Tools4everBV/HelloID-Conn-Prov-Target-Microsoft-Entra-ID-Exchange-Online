@@ -471,6 +471,10 @@ function Resolve-MS-Entra-ExoError {
         catch {
             $httpErrorObj.FriendlyMessage = $httpErrorObj.ErrorDetails
         }
+        # Exchange Online does not give a readable reason for a 403
+        if ($httpErrorObj.FriendlyMessage -eq $ErrorObject.Exception.Message -and [int]$ErrorObject.Exception.Response.StatusCode -eq 403) {
+            $httpErrorObj.FriendlyMessage += ' Check the API permission and Entra ID role of the app registration (see the README).'
+        }
         Write-Output $httpErrorObj
     }
 }
